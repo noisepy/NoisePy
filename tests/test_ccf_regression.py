@@ -143,8 +143,9 @@ def legacy_correlate(fft1_smoothed_abs, fft2, D, Nfft, dataS_t):
     # lag axis corrected as in correlate(): the original arange(-Nfft2 + 1, Nfft2) * dt
     # trimmed one sample late (see tests/test_correlate_lag_axis.py). ifftshift puts zero
     # lag at Nfft - Nfft // 2 (equal to Nfft // 2 for the even Nfft used here).
-    t = (np.arange(Nfft) - (Nfft - Nfft // 2)) * dt
-    ind = np.where(np.abs(t) <= maxlag)[0]
+    i0 = Nfft - Nfft // 2
+    nkeep = min(int(np.floor(maxlag / dt + 1e-9)), i0 - 1, Nfft - 1 - i0)
+    ind = np.arange(i0 - nkeep, i0 + nkeep + 1)
     return s_corr[:, ind], t_corr, n_corr
 
 

@@ -59,3 +59,17 @@ def test_hermitian_irfft_zero_lag_index(nfft):
     half = np.ones(nfft // 2, dtype=complex)
     out = _hermitian_irfft(half, nfft)
     assert np.argmax(out) == nfft // 2
+
+
+@pytest.mark.parametrize("nfft", [600, 601])
+def test_maxlag_beyond_half_window_stays_symmetric(nfft):
+    # maxlag larger than the transform supports: the trace is capped, odd-length and centred
+    rng = np.random.default_rng(2)
+    x = rng.standard_normal((2, 500))
+    X = _spectra(x, nfft)
+    params = dict(dt=DT, maxlag=1e3, cc_len=60.0, substack=False, substack_len=60.0)
+    s = correlate(np.conj(X), X, params, nfft, np.arange(2) * 60.0, is_autocorr=True)[0][0]
+    assert s.size % 2 == 1
+    c = s.size // 2
+    k = np.arange(1, c + 1)
+    np.testing.assert_allclose(s[c - k], s[c + k], atol=1e-5 * np.abs(s).max())

@@ -540,11 +540,13 @@ def correlate(fft1_smoothed_abs, fft2, D, Nfft, dataS_t, is_autocorr=None):
         crap -= np.mean(crap)  # remove the mean in freq domain (spike at t=0)
         s_corr = _hermitian_irfft(crap, Nfft).astype(np.float32)
 
-    # trim the CCFs in [-maxlag maxlag]. _hermitian_irfft puts zero lag at index Nfft//2.
-    # The former axis, arange(-Nfft2 + 1, Nfft2) * dt, put it at Nfft2 - 1, so every
-    # trimmed CCF was one sample late (two for odd Nfft) and the +maxlag sample was lost.
-    t = (np.arange(Nfft) - Nfft // 2) * dt
-    ind = np.where(np.abs(t) <= maxlag)[0]
+    # trim the CCFs in [-maxlag maxlag], symmetric about zero lag. _hermitian_irfft puts zero
+    # lag at index Nfft//2. The former axis, arange(-Nfft2 + 1, Nfft2) * dt, put it at
+    # Nfft2 - 1, so every trimmed CCF was one sample late (two for odd Nfft) and the +maxlag
+    # sample was lost. nkeep is capped so that maxlag >= cc_len / 2 still gives a symmetric trace.
+    i0 = Nfft // 2
+    nkeep = min(int(np.floor(maxlag / dt + 1e-9)), i0, Nfft - 1 - i0)
+    ind = np.arange(i0 - nkeep, i0 + nkeep + 1)
     if s_corr.ndim == 1:
         # Expand dims to ensure we always return a 2D array
         s_corr = np.expand_dims(s_corr[ind], axis=0)
