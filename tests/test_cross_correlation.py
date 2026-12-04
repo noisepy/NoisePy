@@ -9,13 +9,16 @@ from noisepy.seis.constants import NO_DATA_MSG
 from noisepy.seis.correlate import (
     _filter_channel_data,
     _safe_read_data,
+    create_pairs,
     cross_correlate,
+    warn_phase_only_autocorr,
 )
 from noisepy.seis.io.datatypes import (
     CCMethod,
     Channel,
     ChannelData,
     ConfigParameters,
+    FreqNorm,
     RmResp,
     Station,
 )
@@ -121,3 +124,21 @@ def test_cross_correlation(
     cross_correlate(raw_store, config, cc_store)
     expected_writes = nsta * (nsta + 1) / 2
     assert expected_writes == cc_store.append.call_count
+
+
+@pytest.mark.parametrize("freq_norm", [FreqNorm.PHASE_ONLY, FreqNorm.RMA, FreqNorm.NO])
+def test_warn_phase_only_autocorr(freq_norm: FreqNorm, caplog):
+    sta_a = Station("CI", "AAA")
+    sta_b = Station("CI", "BBB")
+    channels = [Channel("BHZ", sta_a), Channel("BHE", sta_a), Channel("BHZ", sta_b)]
+    pairs = create_pairs(lambda s, r: True, channels, acorr_only=False)
+    config = ConfigParameters()
+    config.freq_norm = freq_norm
+    with caplog.at_level("WARNING", logger="noisepy.seis.correlate"):
+        n_auto = warn_phase_only_autocorr(config, pairs)
+    if freq_norm == FreqNorm.PHASE_ONLY:
+        assert n_auto == 3  # one per channel; AAA Z-E is a cross-component pair, not counted
+        assert "phase_only with 3 autocorrelation pair(s)" in caplog.text
+    else:
+        assert n_auto == 0
+        assert "phase_only" not in caplog.text

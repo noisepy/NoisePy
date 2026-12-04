@@ -17,6 +17,7 @@ from noisepy.seis.io.datatypes import (
     ChannelData,
     ConfigParameters,
     CrossCorrelation,
+    FreqNorm,
     NoiseFFT,
     Station,
 )
@@ -215,6 +216,7 @@ def cc_timespan(
     tasks = []
 
     station_pairs = create_pairs(pair_filter, channels, fft_params.acorr_only, ffts)
+    warn_phase_only_autocorr(fft_params, station_pairs)
     tlog.reset()
 
     save_exec = ThreadPoolExecutor()
@@ -283,6 +285,33 @@ def create_pairs(
 
             station_pairs[(src_chan.station, rec_chan.station)].append((iiS, iiR))
     return station_pairs
+
+
+def warn_phase_only_autocorr(
+    fft_params: ConfigParameters,
+    station_pairs: Dict[Tuple[Station, Station], List[Tuple[int, int]]],
+) -> int:
+    """
+    Log a warning when phase-only whitening meets autocorrelation pairs and return their count.
+
+    With freq_norm=PHASE_ONLY every window spectrum has unit amplitude in the band, so the
+    autocorrelation of a channel with itself is X* X / |X|^2 = 1 times the band taper: the
+    band-pass kernel, the same for every window and every day, whatever the data.
+    Cross-correlations, including between components of the same station, keep a data-dependent
+    phase difference and do not degenerate this way.
+    This warns rather than raises because the default pair list includes autocorrelations,
+    and a run that needs only cross-correlations should not stop for them.
+    """
+    if fft_params.freq_norm != FreqNorm.PHASE_ONLY:
+        return 0
+    n_auto = sum(1 for ch_pairs in station_pairs.values() for iiS, iiR in ch_pairs if iiS == iiR)
+    if n_auto > 0:
+        logger.warning(
+            f"freq_norm=phase_only with {n_auto} autocorrelation pair(s): their output is the "
+            "band-pass kernel, identical for every window and day, and carries no information "
+            "about the medium. Use freq_norm=rma or no for autocorrelations."
+        )
+    return n_auto
 
 
 def stations_cross_correlation(

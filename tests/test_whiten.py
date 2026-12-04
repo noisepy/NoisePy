@@ -2,11 +2,18 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import scipy
+import scipy.signal
 from scipy.fftpack import next_fast_len
 
 from noisepy.seis.correlate import ConfigParameters
 from noisepy.seis.io.datatypes import FreqNorm
-from noisepy.seis.noise_module import moving_ave, whiten
+from noisepy.seis.noise_module import (
+    correlate,
+    moving_ave,
+    moving_ave_2D,
+    noise_processing,
+    whiten,
+)
 
 
 def whiten_original(data, fft_para: ConfigParameters):
@@ -174,6 +181,90 @@ def test_whiten1d(freqNorm: FreqNorm):
 @pytest.mark.parametrize("freqNorm", [FreqNorm.PHASE_ONLY, FreqNorm.RMA])
 def test_whiten2d(freqNorm: FreqNorm):
     _, _ = whiten2d(freqNorm)
+
+
+# property tests: the whitened band must follow freq_norm, not smoothspect_N alone.
+# PHASE_ONLY gives unit amplitude in the band for any smoothspect_N. RMA divides by the
+# amplitude smoothed over smoothspect_N bins, which is phase-only when smoothspect_N <= 1.
+
+
+def _whiten_config(freq_norm: FreqNorm, smoothspect_N: int) -> ConfigParameters:
+    fft_para = ConfigParameters()
+    fft_para.sampling_rate = 1.0
+    fft_para.freqmin = 0.01
+    fft_para.freqmax = 0.2
+    fft_para.smoothspect_N = smoothspect_N
+    fft_para.freq_norm = freq_norm
+    return fft_para
+
+
+def _red_noise(shape, seed):
+    # AR(1) noise: the amplitude spectrum falls with frequency, so RMA output is not flat
+    rng = np.random.default_rng(seed)
+    return scipy.signal.lfilter([1.0], [1.0, -0.9], rng.standard_normal(shape), axis=-1)
+
+
+@pytest.mark.parametrize("ndim", [1, 2])
+@pytest.mark.parametrize("smoothspect_N", [1, 10])
+@pytest.mark.parametrize("freq_norm", [FreqNorm.PHASE_ONLY, FreqNorm.RMA])
+def test_whiten_band_follows_freq_norm(freq_norm: FreqNorm, smoothspect_N: int, ndim: int):
+    fft_para = _whiten_config(freq_norm, smoothspect_N)
+    data = _red_noise(1000 if ndim == 1 else (5, 1000), seed=7)
+    nfft = next_fast_len(data.shape[-1])
+    n_taper = 100
+    freq = np.fft.fftfreq(nfft, d=fft_para.dt)
+    ix0 = np.argmin(np.abs(freq - fft_para.freqmin))
+    ix1 = np.argmin(np.abs(freq - fft_para.freqmax))
+    ix00 = max(ix0 - n_taper, 0)
+    ix11 = ix1 + n_taper
+
+    raw = np.fft.fft(data, nfft, axis=-1)
+    out = whiten(data, fft_para, n_taper=n_taper)
+    band = out[..., ix0:ix1]  # untapered part of the band
+    raw_band = raw[..., ix0:ix1]
+
+    # the phase is kept in every case
+    np.testing.assert_allclose(band / np.abs(band), raw_band / np.abs(raw_band), atol=1e-10)
+
+    amp = np.abs(band)
+    if freq_norm == FreqNorm.PHASE_ONLY or smoothspect_N <= 1:
+        np.testing.assert_allclose(amp, 1.0, rtol=1e-10)
+    else:
+        smooth = moving_ave if ndim == 1 else moving_ave_2D
+        expected = (np.abs(raw[..., ix00:ix11]) / smooth(np.abs(raw[..., ix00:ix11]), smoothspect_N))[
+            ..., ix0 - ix00 : ix1 - ix00
+        ]
+        np.testing.assert_allclose(amp, expected, rtol=1e-8)
+        assert np.ptp(amp) > 0.5  # RMA keeps amplitude fluctuations
+
+
+@pytest.mark.parametrize("smoothspect_N", [1, 10])
+def test_phase_only_autocorrelation_is_data_independent(smoothspect_N: int):
+    # under phase-only whitening the autocorrelation is the band-pass kernel: two unrelated
+    # inputs give the same output. This is why correlate warns for autocorrelation pairs.
+    config = _whiten_config(FreqNorm.PHASE_ONLY, smoothspect_N)
+    config.cc_len = 1000
+    config.maxlag = 100
+    config.substack = False
+    autos = []
+    for seed in (1, 2):
+        white = noise_processing(config, _red_noise((4, 1000), seed=seed))
+        Nfft = white.shape[1]
+        fft1 = white[:, : Nfft // 2]
+        corr, _, _ = correlate(np.conj(fft1), fft1, config, Nfft, np.arange(4.0), is_autocorr=True)
+        autos.append(corr)
+    np.testing.assert_allclose(autos[0], autos[1], rtol=1e-8, atol=1e-10 * np.abs(autos[0]).max())
+
+    # RMA with smoothing keeps information about the data
+    config.freq_norm = FreqNorm.RMA
+    config.smoothspect_N = 10
+    rma = []
+    for seed in (1, 2):
+        white = noise_processing(config, _red_noise((4, 1000), seed=seed))
+        fft1 = white[:, : Nfft // 2]
+        corr, _, _ = correlate(np.conj(fft1), fft1, config, Nfft, np.arange(4.0), is_autocorr=True)
+        rma.append(corr)
+    assert not np.allclose(rma[0], rma[1], rtol=1e-3)
 
 
 if __name__ == "__main__":

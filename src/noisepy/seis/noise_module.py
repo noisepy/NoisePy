@@ -1088,6 +1088,17 @@ def robust_stack(cc_array, epsilon):
     return newstack, w, nstep
 
 
+def _whiten_phase_only(fft_para: ConfigParameters) -> bool:
+    """
+    True if the whitened band keeps the phase only (unit amplitude in the band).
+    freq_norm=PHASE_ONLY always does, whatever smoothspect_N is.
+    freq_norm=RMA with smoothspect_N <= 1 smooths the amplitude over a single bin,
+    which is the amplitude itself, so it is phase-only as well; exp(i*angle) gives that
+    result without the 0/0 that a direct division would give on empty bins.
+    """
+    return fft_para.freq_norm == FreqNorm.PHASE_ONLY or fft_para.smoothspect_N <= 1
+
+
 def whiten_1D(timeseries, fft_para: ConfigParameters, n_taper):
     """
     This function takes a 1-dimensional timeseries array, transforms to frequency domain using fft,
@@ -1100,7 +1111,9 @@ def whiten_1D(timeseries, fft_para: ConfigParameters, n_taper):
         dt: The sampling space of the `data`
         freqmin: The lower frequency bound
         freqmax: The upper frequency bound
-        smoothspect_N: integer, it defines the half window length to smooth
+        freq_norm: FreqNorm.PHASE_ONLY keeps the phase only; FreqNorm.RMA divides by the
+            amplitude spectrum smoothed over smoothspect_N bins
+        smoothspect_N: integer, it defines the full window length to smooth (RMA only)
         n_taper, optional: integer, define the width of the taper in samples
     RETURNS:
     ----------------------
@@ -1127,7 +1140,7 @@ def whiten_1D(timeseries, fft_para: ConfigParameters, n_taper):
     spec_out[0:ix00] = 0.0 + 0.0j
     spec_out[ix11:] = 0.0 + 0.0j
 
-    if fft_para.smoothspect_N <= 1:
+    if _whiten_phase_only(fft_para):
         spec_out[ix00:ix11] = np.exp(1.0j * np.angle(spec_out[ix00:ix11]))
     else:
         spec_out[ix00:ix11] /= moving_ave(np.abs(spec_out[ix00:ix11]), fft_para.smoothspect_N)
@@ -1153,7 +1166,9 @@ def whiten_2D(timeseries, fft_para: ConfigParameters, n_taper):
         dt: The sampling space of the `data`
         freqmin: The lower frequency bound
         freqmax: The upper frequency bound
-        smoothspect_N: integer, it defines the half window length to smooth
+        freq_norm: FreqNorm.PHASE_ONLY keeps the phase only; FreqNorm.RMA divides by the
+            amplitude spectrum smoothed over smoothspect_N bins
+        smoothspect_N: integer, it defines the full window length to smooth (RMA only)
         n_taper, optional: integer, define the width of the taper in samples
     RETURNS:
     ----------------------
@@ -1183,7 +1198,7 @@ def whiten_2D(timeseries, fft_para: ConfigParameters, n_taper):
     spec_out = np.zeros((timeseries.shape[0], nfft), dtype=spec.dtype)
     spec_out[:, ix00:ix11] = spec[:, ix00:ix11]
 
-    if fft_para.smoothspect_N <= 1:
+    if _whiten_phase_only(fft_para):
         spec_out[:, ix00:ix11] = np.exp(1.0j * np.angle(spec_out[:, ix00:ix11]))
     else:
         spec_out[:, ix00:ix11] /= moving_ave_2D(np.abs(spec_out[:, ix00:ix11]), fft_para.smoothspect_N)
@@ -1209,8 +1224,8 @@ def whiten(data, fft_para: ConfigParameters, n_taper=100):
         dt: The sampling space of the `data`
         freqmin: The lower frequency bound
         freqmax: The upper frequency bound
-        smooth_N: integer, it defines the half window length to smooth
-        freq_norm: whitening method between 'one-bit' and 'RMA'
+        smoothspect_N: integer, it defines the full window length to smooth (RMA only)
+        freq_norm: whitening method, FreqNorm.PHASE_ONLY or FreqNorm.RMA
     RETURNS:
     ----------------------
     FFTRawSign: numpy.ndarray contains the FFT of the whitened input trace between the frequency bounds
