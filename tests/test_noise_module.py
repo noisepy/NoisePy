@@ -90,6 +90,12 @@ def test_smooth_source_spect(cc_method: CCMethod):
     smooth_source_spect(config, fft1)
 
 
+def test_smooth_source_spect_unsupported_method():
+    config = {"cc_method": "bogus", "smoothspect_N": 10}
+    with pytest.raises(ValueError, match="unsupported cc_method 'bogus'; expected one of: xcorr, deconv, coherency"):
+        smooth_source_spect(config, np.random.random(500))
+
+
 @pytest.mark.parametrize("cc_method", [CCMethod.COHERENCY, CCMethod.DECONV])
 def test_smooth_source_spect_whitened_band_is_finite(cc_method: CCMethod):
     # rma whitening zeroes every bin outside [freqmin - taper, freqmax + taper];

@@ -364,7 +364,8 @@ def smooth_source_spect(cc_para, fft1, nwin=None, water_level=1e-8):
     elif cc_method == CCMethod.COHERENCY:
         power = 1
     else:
-        raise ValueError("no correction correlation method is selected at L59")
+        supported = ", ".join(m.value for m in CCMethod)
+        raise ValueError(f"unsupported cc_method {cc_method!r}; expected one of: {supported}")
 
     # smooth each window on its own, so that the last bins of one window are not
     # averaged with the first bins of the next
