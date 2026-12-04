@@ -353,10 +353,10 @@ def cross_correlation(
     # in the case of pure deconvolution, we recommend smoothing anyway.
     if fft_params.cc_method == CCMethod.DECONV:
         # -----------get the smoothed source spectrum for decon later----------
-        sfft1 = noise_module.smooth_source_spect(fft_params, src_fft.fft)
-        sfft1 = sfft1.reshape(
-            src_fft.window_count, src_fft.length // 2
-        )  # conjugate already included in smooth_source_spect
+        # smoothed per window; conjugate already included in smooth_source_spect
+        sfft1 = noise_module.smooth_source_spect(
+            fft_params, src_fft.fft.reshape(src_fft.window_count, src_fft.length // 2)
+        )
     else:
         sfft1 = np.conj(src_fft.fft).reshape(src_fft.window_count, src_fft.length // 2)
 
