@@ -140,8 +140,12 @@ def legacy_correlate(fft1_smoothed_abs, fft2, D, Nfft, dataS_t):
     t_corr = t_corr[tindx]
     n_corr = n_corr[tindx]
 
-    t = np.arange(-Nfft2 + 1, Nfft2) * dt
-    ind = np.where(np.abs(t) <= maxlag)[0]
+    # lag axis corrected as in correlate(): the original arange(-Nfft2 + 1, Nfft2) * dt
+    # trimmed one sample late (see tests/test_correlate_lag_axis.py). ifftshift puts zero
+    # lag at Nfft - Nfft // 2 (equal to Nfft // 2 for the even Nfft used here).
+    i0 = Nfft - Nfft // 2
+    nkeep = min(int(np.floor(maxlag / dt + 1e-9)), i0 - 1, Nfft - 1 - i0)
+    ind = np.arange(i0 - nkeep, i0 + nkeep + 1)
     return s_corr[:, ind], t_corr, n_corr
 
 
@@ -261,6 +265,12 @@ def test_ccf_ab_regression():
     stack_ref = np.mean(ccf_ref.astype(np.float64), axis=0)
     r = normalized_correlation(stack_new, stack_ref)
     assert r > 0.99999, f"stacked correlation {r}"
+
+    # the synthetic delay (ch1 leads ch2 by 2 s) sits exactly at lag +2 s
+    nlag = int(round(config.maxlag * config.sampling_rate))
+    assert stack_new.size == 2 * nlag + 1
+    peak_lag = (np.argmax(stack_new) - nlag) / config.sampling_rate
+    assert peak_lag == 2.0, f"peak at {peak_lag} s, expected 2.0 s"
 
     # a stretching grid search over +/-5% dv/v between the two stacks finds no
     # velocity change (to within the refined grid resolution of ~0.004%) and

@@ -388,13 +388,16 @@ def _hermitian_irfft(half_spec, Nfft):
     Nfft: length of the time-domain output
     RETURNS:
     ---------------------
-    real-valued time series (ifftshifted), same leading dimension as half_spec
+    real-valued time series (fftshifted: zero lag at index Nfft//2 for even and odd
+    Nfft, i.e. lags arange(Nfft) - Nfft//2 in samples), same leading dimension as half_spec
     """
     is_1d = half_spec.ndim == 1
     spec = np.atleast_2d(half_spec)
     buf = np.zeros((spec.shape[0], Nfft // 2 + 1), dtype=np.complex128)
     buf[:, : spec.shape[1]] = spec
-    out = np.fft.ifftshift(scipy.fft.irfft(buf, n=Nfft, axis=1, workers=-1), axes=1)
+    # fftshift, not ifftshift: the two agree for even Nfft, but for odd Nfft ifftshift
+    # puts zero lag at (Nfft+1)//2 and wraps the most positive lag to index 0
+    out = np.fft.fftshift(scipy.fft.irfft(buf, n=Nfft, axis=1, workers=-1), axes=1)
     return out[0] if is_1d else out
 
 
@@ -537,9 +540,13 @@ def correlate(fft1_smoothed_abs, fft2, D, Nfft, dataS_t, is_autocorr=None):
         crap -= np.mean(crap)  # remove the mean in freq domain (spike at t=0)
         s_corr = _hermitian_irfft(crap, Nfft).astype(np.float32)
 
-    # trim the CCFs in [-maxlag maxlag]
-    t = np.arange(-Nfft2 + 1, Nfft2) * dt
-    ind = np.where(np.abs(t) <= maxlag)[0]
+    # trim the CCFs in [-maxlag maxlag], symmetric about zero lag. _hermitian_irfft puts zero
+    # lag at index Nfft//2. The former axis, arange(-Nfft2 + 1, Nfft2) * dt, put it at
+    # Nfft2 - 1, so every trimmed CCF was one sample late (two for odd Nfft) and the +maxlag
+    # sample was lost. nkeep is capped so that maxlag >= cc_len / 2 still gives a symmetric trace.
+    i0 = Nfft // 2
+    nkeep = min(int(np.floor(maxlag / dt + 1e-9)), i0, Nfft - 1 - i0)
+    ind = np.arange(i0 - nkeep, i0 + nkeep + 1)
     if s_corr.ndim == 1:
         # Expand dims to ensure we always return a 2D array
         s_corr = np.expand_dims(s_corr[ind], axis=0)

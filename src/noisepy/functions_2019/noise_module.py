@@ -257,9 +257,12 @@ def correlate_nonlinear_stack(fft1_smoothed_abs, fft2, D, Nfft, dataS_t):
     #      t_corr = dataS_t[0]
     #      n_corr = nwin
 
-    # trim the CCFs in [-maxlag maxlag]
-    t = np.arange(-Nfft2 + 1, Nfft2) * dt
-    ind = np.where(np.abs(t) <= maxlag)[0]
+    # trim the CCFs in [-maxlag maxlag], symmetric about zero lag. ifftshift puts zero lag at
+    # index Nfft - Nfft // 2; the former axis arange(-Nfft2 + 1, Nfft2) * dt put it one sample
+    # early (two for odd Nfft), so the trimmed CCF was late by that amount.
+    i0 = Nfft - Nfft // 2
+    nkeep = min(int(np.floor(maxlag / dt + 1e-9)), i0 - 1, Nfft - 1 - i0)
+    ind = np.arange(i0 - nkeep, i0 + nkeep + 1)
     if s_corr.ndim == 1:
         s_corr = s_corr[ind]
     elif s_corr.ndim == 2:
