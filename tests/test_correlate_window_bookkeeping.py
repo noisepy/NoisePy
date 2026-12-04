@@ -65,3 +65,41 @@ def test_daily_stack_counts_all_clean_windows(nwin):
     t = np.arange(nwin) * CC_LEN
     _, _, n_corr = correlate(f1, f2, _params(False), NFFT, t, is_autocorr=False)
     assert n_corr == nwin
+
+
+# substack_len != cc_len: bins sit on a clock grid of substack_len and every window lands in one.
+# The bins used to start at the first surviving window and nstack was round(span / substack_len),
+# so rejecting the first windows shifted every bin and the trailing windows were dropped.
+
+DAY0 = 1675641600.0  # 2023-02-06T00:00:00Z
+
+
+def _substack(t, substack_len, seed=5):
+    f1, f2 = _windows(len(t), seed=seed)
+    return correlate(f1, f2, _params(True, substack_len), NFFT, t, is_autocorr=False)
+
+
+def test_substack_bins_on_clock_grid_when_first_windows_rejected():
+    t = DAY0 + 150.0 + np.arange(40) * CC_LEN  # windows 0-4 of the hour rejected upstream
+    _, t_corr, n_corr = _substack(t, 600.0)
+    np.testing.assert_array_equal(t_corr, DAY0 + np.array([0.0, 600.0, 1200.0]))
+    np.testing.assert_array_equal(n_corr, [15, 20, 5])
+
+
+def test_substack_keeps_every_window():
+    t = DAY0 + np.arange(29) * CC_LEN  # 0-840 s
+    _, t_corr, n_corr = _substack(t, 600.0)
+    assert n_corr.sum() == len(t)
+    np.testing.assert_array_equal(t_corr, DAY0 + np.array([0.0, 600.0]))
+    np.testing.assert_array_equal(n_corr, [20, 9])
+    assert n_corr.dtype == np.int32
+
+
+def test_substack_empty_bins_do_not_reject_filled_ones():
+    # data in 3 of 8 hourly bins: the outlier median must come from the filled bins only
+    hours = np.array([0, 4, 7])
+    t = (DAY0 + hours[:, None] * 3600.0 + np.arange(10)[None, :] * CC_LEN).ravel()
+    s, t_corr, n_corr = _substack(t, 3600.0)
+    np.testing.assert_array_equal(t_corr, DAY0 + hours * 3600.0)
+    np.testing.assert_array_equal(n_corr, [10, 10, 10])
+    assert s.shape[0] == 3
