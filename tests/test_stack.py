@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -134,3 +135,43 @@ def test_rotation(bigstack: np.ndarray, locs: dict):
         assert len(rotated) == 0
     else:
         assert rotated.shape == bigstack.shape
+
+
+def test_stack_pair_substack_times_keep_float64_precision():
+    # One day of 40 s windows every 20 s on 2023-02-06 gives 4318 unix stamps near 1.68e9 s.
+    # float32 spaces values 128 s apart at that magnitude, so the stamps must stay float64.
+    ts = DateTimeRange(
+        datetime(2023, 2, 6, tzinfo=timezone.utc),
+        datetime(2023, 2, 7, tzinfo=timezone.utc),
+    )
+    config = ConfigParameters(start_date=ts.start_datetime, end_date=ts.end_datetime)
+    config.cc_len = 40
+    config.step = 20.0
+    config.maxlag = 1
+    config.substack = True
+    config.keep_substack = True
+    config.rotation = False
+    config.stack_method = StackMethod.LINEAR
+    nwin = int((24 * 3600 - config.cc_len) / config.step)
+    assert nwin == 4318
+    stamps = ts.start_datetime.timestamp() + config.step * np.arange(nwin)
+    npts = int(2 * config.maxlag * config.sampling_rate) + 1
+
+    rng = np.random.default_rng(0)
+    ch = [ChannelType(n) for n in ["BHE", "BHN", "BHZ"]]
+    pairs = [(ch[0], ch[0]), (ch[0], ch[1]), (ch[0], ch[2]), (ch[1], ch[1]), (ch[1], ch[2]), (ch[2], ch[2])]
+    params = {"ngood": np.ones(nwin, dtype=np.int16), "time": stamps, "azi": 90.0, "baz": 270.0}
+    ccs = [CrossCorrelation(p[0], p[1], params, rng.random((nwin, npts)) + 0.5) for p in pairs]
+    cc_store = SerializableMock()
+    cc_store.read.return_value = ccs
+
+    sta = Station("CI", "BAK")
+    stacks = stack_pair(sta, sta, [ts], cc_store, config)
+    substacks = [s for s in stacks if s.component == "ZZ" and s.name.startswith("T")]
+    assert len(substacks) == nwin
+    times = np.array([s.parameters["time"] for s in substacks])
+    np.testing.assert_array_equal(times, stamps)
+    np.testing.assert_array_equal(np.diff(times), config.step)
+    names = [s.name for s in substacks]
+    assert len(set(names)) == nwin
+    assert names == ["T" + str(int(t)) for t in stamps]
