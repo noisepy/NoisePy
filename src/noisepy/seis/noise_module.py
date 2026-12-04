@@ -532,9 +532,16 @@ def correlate(fft1_smoothed_abs, fft2, D, Nfft, dataS_t, is_autocorr=None):
 
     else:
         # average daily cross correlation functions
-        ampmax = np.max(corr, axis=1)
+        # remove abnormal windows with the rule of the substack branches: peak of each window's
+        # time-domain CCF against 20x the median peak. np.max of the complex spectrum ranked
+        # bins by real part, not amplitude, and n_corr counted windows that were not averaged.
+        spec = corr - np.mean(corr, axis=1, keepdims=True, dtype=np.complex128)
+        if x_corr:
+            spec[:, 0] = complex(0, 0)
+        ampmax = np.max(_hermitian_irfft(spec, Nfft), axis=1)
+        del spec
         tindx = np.where((ampmax < 20 * np.median(ampmax)) & (ampmax > 0))[0]
-        n_corr = nwin
+        n_corr = len(tindx)
         t_corr = dataS_t[0]
         crap = np.mean(corr[tindx], axis=0, dtype=np.complex128)
         crap -= np.mean(crap)  # remove the mean in freq domain (spike at t=0)
