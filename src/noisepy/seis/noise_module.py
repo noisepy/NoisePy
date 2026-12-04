@@ -1095,6 +1095,9 @@ def _whiten_phase_only(fft_para: ConfigParameters) -> bool:
     freq_norm=RMA with smoothspect_N <= 1 smooths the amplitude over a single bin,
     which is the amplitude itself, so it is phase-only as well; exp(i*angle) gives that
     result without the 0/0 that a direct division would give on empty bins.
+    Any other freq_norm follows the RMA rule, so the smoothspect_N <= 1 test applies to
+    it too. noise_processing never calls whiten() with freq_norm=NO; a direct call with
+    NO keeps the pre-PHASE_ONLY behaviour, where smoothspect_N alone chose the method.
     """
     return fft_para.freq_norm == FreqNorm.PHASE_ONLY or fft_para.smoothspect_N <= 1
 
