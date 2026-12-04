@@ -493,21 +493,21 @@ def correlate(fft1_smoothed_abs, fft2, D, Nfft, dataS_t, is_autocorr=None):
             n_corr = n_corr[tindx]
 
         else:
-            # get time information
-            Ttotal = dataS_t[-1] - dataS_t[0]  # total duration of what we have now
-            tstart = dataS_t[0]
-
-            nstack = int(np.round(Ttotal / substack_len))
-            n_corr = np.zeros(nstack, dtype=np.int16)
+            # substack bins on a clock grid of substack_len, so that bin edges do not depend on
+            # which windows survived the QC upstream, and enough bins for every window
+            # (the former round(Ttotal / substack_len) bins dropped the trailing windows)
+            t0 = np.floor(dataS_t[0] / substack_len) * substack_len
+            nstack = int(np.floor((dataS_t[-1] - t0) / substack_len)) + 1
+            n_corr = np.zeros(nstack, dtype=np.int32)
             # unix timestamps need float64: float32 only resolves ~256 s at current epochs (issue #352)
             t_corr = np.zeros(nstack, dtype=np.float64)
             spec = np.zeros(shape=(nstack, Nfft2), dtype=np.complex128)
 
             for istack in range(nstack):
-                # find the indexes of all of the windows that start or end within
+                # find the indexes of all of the windows that start within the bin
+                tstart = t0 + istack * substack_len
                 itime = np.where((dataS_t >= tstart) & (dataS_t < tstart + substack_len))[0]
                 if len(itime) == 0:
-                    tstart += substack_len
                     continue
 
                 crap = np.mean(corr[itime, :], axis=0, dtype=np.complex128)  # linear average of the correlation
@@ -517,8 +517,10 @@ def correlate(fft1_smoothed_abs, fft2, D, Nfft, dataS_t, is_autocorr=None):
                 spec[istack] = crap
                 n_corr[istack] = len(itime)  # number of windows stacks
                 t_corr[istack] = tstart  # save the time stamps
-                tstart += substack_len
-                # print('correlation done and stacked at time %s' % str(t_corr[istack]))
+
+            # drop empty bins (data gaps) so they do not pull the median of the outlier test to zero
+            filled = n_corr > 0
+            spec, t_corr, n_corr = spec[filled], t_corr[filled], n_corr[filled]
 
             # one batched hermitian inverse FFT instead of nstack individual complex ifft calls
             s_corr = _hermitian_irfft(spec, Nfft).astype(np.float32)
@@ -532,9 +534,16 @@ def correlate(fft1_smoothed_abs, fft2, D, Nfft, dataS_t, is_autocorr=None):
 
     else:
         # average daily cross correlation functions
-        ampmax = np.max(corr, axis=1)
+        # remove abnormal windows with the rule of the substack branches: peak of each window's
+        # time-domain CCF against 20x the median peak. np.max of the complex spectrum ranked
+        # bins by real part, not amplitude, and n_corr counted windows that were not averaged.
+        spec = corr - np.mean(corr, axis=1, keepdims=True, dtype=np.complex128)
+        if x_corr:
+            spec[:, 0] = complex(0, 0)
+        ampmax = np.max(_hermitian_irfft(spec, Nfft), axis=1)
+        del spec
         tindx = np.where((ampmax < 20 * np.median(ampmax)) & (ampmax > 0))[0]
-        n_corr = nwin
+        n_corr = len(tindx)
         t_corr = dataS_t[0]
         crap = np.mean(corr[tindx], axis=0, dtype=np.complex128)
         crap -= np.mean(crap)  # remove the mean in freq domain (spike at t=0)
