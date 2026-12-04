@@ -337,43 +337,45 @@ def noise_processing(fft_para: ConfigParameters, dataS):
     return source_white
 
 
-def smooth_source_spect(cc_para, fft1):
+def smooth_source_spect(cc_para, fft1, nwin=None, water_level=1e-8):
     """
     this function smoothes amplitude spectrum of the 2D spectral matrix. (used in S1)
     PARAMETERS:
     ---------------------
     cc_para: dictionary containing useful cc parameters
-    fft1:    source spectrum matrix
+    fft1:    source spectrum matrix, 2D (nwin, Nfft2), or 1D holding nwin windows of
+             Nfft2 bins one after the other (as stored in NoiseFFT.fft)
+    nwin:    number of windows in a 1D fft1. Default None treats a 1D fft1 as one window.
+    water_level: floor of the smoothed amplitude, relative to the maximum of each window.
+             Bins whose smoothed amplitude is below the floor are divided by the floor.
+             Bins zeroed by whitening (outside the whitened band) stay zero instead of 0/0.
 
     RETURNS:
     ---------------------
-    sfft1: complex numpy array with normalized spectrum
+    sfft1: complex numpy array with normalized spectrum, same shape as fft1
     """
     cc_method = cc_para["cc_method"]
     smoothspect_N = cc_para["smoothspect_N"]
 
+    if cc_method == CCMethod.XCORR:
+        return np.conj(fft1)
     if cc_method == CCMethod.DECONV:
-        # -----normalize single-station cc to z component-----
-        temp = moving_ave(np.abs(fft1), smoothspect_N)
-        try:
-            sfft1 = np.conj(fft1) / temp**2
-        except Exception:
-            raise ValueError("smoothed spectrum has zero values")
-
+        power = 2  # -----normalize single-station cc to z component-----
     elif cc_method == CCMethod.COHERENCY:
-        temp = moving_ave(np.abs(fft1), smoothspect_N)
-        try:
-            sfft1 = np.conj(fft1) / temp
-        except Exception:
-            raise ValueError("smoothed spectrum has zero values")
-
-    elif cc_method == CCMethod.XCORR:
-        sfft1 = np.conj(fft1)
-
+        power = 1
     else:
-        raise ValueError("no correction correlation method is selected at L59")
+        supported = ", ".join(m.value for m in CCMethod)
+        raise ValueError(f"unsupported cc_method {cc_method!r}; expected one of: {supported}")
 
-    return sfft1
+    # smooth each window on its own, so that the last bins of one window are not
+    # averaged with the first bins of the next
+    spec = fft1.reshape(1 if nwin is None else nwin, -1) if fft1.ndim == 1 else fft1
+    temp = moving_ave_2D(np.abs(spec), smoothspect_N)
+    temp = np.maximum(temp, water_level * np.max(temp, axis=1, keepdims=True))
+    denom = temp**power
+    sfft1 = np.zeros(spec.shape, dtype=np.result_type(spec.dtype, np.float64))
+    np.divide(np.conj(spec), denom, out=sfft1, where=denom > 0)
+    return sfft1.reshape(fft1.shape)
 
 
 def _hermitian_irfft(half_spec, Nfft):

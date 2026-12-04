@@ -1,6 +1,7 @@
 import os
 from unittest.mock import Mock
 
+import numpy as np
 import obspy
 import pytest
 from datetimerange import DateTimeRange
@@ -9,15 +10,20 @@ from noisepy.seis.constants import NO_DATA_MSG
 from noisepy.seis.correlate import (
     _filter_channel_data,
     _safe_read_data,
+    compute_fft,
     cross_correlate,
+    cross_correlation,
 )
 from noisepy.seis.io.datatypes import (
     CCMethod,
     Channel,
     ChannelData,
+    ChannelType,
     ConfigParameters,
+    FreqNorm,
     RmResp,
     Station,
+    TimeNorm,
 )
 from noisepy.seis.io.s3store import SCEDCS3DataStore
 
@@ -121,3 +127,51 @@ def test_cross_correlation(
     cross_correlate(raw_store, config, cc_store)
     expected_writes = nsta * (nsta + 1) / 2
     assert expected_writes == cc_store.append.call_count
+
+
+@pytest.mark.parametrize("substack", [True, False])
+@pytest.mark.parametrize("autocorr", [True, False])
+def test_deconv_rma_finite_when_band_below_nyquist(substack: bool, autocorr: bool):
+    """
+    cc_method=deconv with freq_norm=rma used to return NaN whenever freqmax sits
+    well below Nyquist: whitening zeroes the spectrum outside the band, the smoothed
+    source amplitude is then 0 there, and smooth_source_spect divided 0 by 0.
+    At fs 50 Hz and freqmax 10 Hz this left 791 of 1500 bins NaN per window, so the
+    substacked output was empty (0 rows) and the daily stack was all NaN.
+    The other cross-correlation tests run at fs 1 Hz with freqmax 2 Hz (above
+    Nyquist), where no bin is zeroed, and did not see it.
+    """
+    config = ConfigParameters()
+    config.sampling_rate = 50.0
+    config.cc_len = 60
+    config.step = 60.0
+    config.inc_hours = 0
+    config.maxlag = 10
+    config.freqmin = 1.0
+    config.freqmax = 10.0
+    config.time_norm = TimeNorm.NO
+    config.freq_norm = FreqNorm.RMA
+    config.smoothspect_N = 10
+    config.cc_method = CCMethod.DECONV
+    config.substack = substack
+    config.substack_windows = 1
+
+    rng = np.random.default_rng(7)
+    start = obspy.UTCDateTime("2023-02-01T00:00:00")
+    npts = int(10 * config.cc_len * config.sampling_rate)
+    common = rng.standard_normal(npts)
+    channels, ffts = [], {}
+    for i, sta in enumerate(["AAA", "BBB"]):
+        data = (common + 0.5 * rng.standard_normal(npts)).astype(np.float32)
+        tr = obspy.Trace(data, header={"sampling_rate": config.sampling_rate, "starttime": start})
+        ffts[i] = compute_fft(config, ChannelData(obspy.Stream([tr])))
+        channels.append(Channel(ChannelType("BHZ"), Station("XX", sta, lat=45, lon=45, elevation=0)))
+    Nfft = ffts[0].length
+
+    iiR = 0 if autocorr else 1
+    result = cross_correlation(config, 0, iiR, channels, ffts, Nfft)
+    assert result is not None
+    corr = result[3]
+    assert corr.ndim == 2 and corr.shape[0] > 0 and corr.shape[1] > 0
+    assert np.all(np.isfinite(corr))
+    assert np.max(np.abs(corr)) > 0

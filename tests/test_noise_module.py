@@ -90,6 +90,55 @@ def test_smooth_source_spect(cc_method: CCMethod):
     smooth_source_spect(config, fft1)
 
 
+def test_smooth_source_spect_unsupported_method():
+    config = {"cc_method": "bogus", "smoothspect_N": 10}
+    with pytest.raises(ValueError, match="unsupported cc_method 'bogus'; expected one of: xcorr, deconv, coherency"):
+        smooth_source_spect(config, np.random.random(500))
+
+
+@pytest.mark.parametrize("cc_method", [CCMethod.COHERENCY, CCMethod.DECONV])
+def test_smooth_source_spect_whitened_band_is_finite(cc_method: CCMethod):
+    # rma whitening zeroes every bin outside [freqmin - taper, freqmax + taper];
+    # at fs 50 Hz and freqmax 10 Hz most of the half spectrum is exactly 0
+    config = ConfigParameters()
+    config.sampling_rate = 50.0
+    config.freqmin = 1.0
+    config.freqmax = 10.0
+    config.time_norm = TimeNorm.NO
+    config.freq_norm = FreqNorm.RMA
+    config.smoothspect_N = 10
+    config.cc_method = cc_method
+    nwin = 4
+    spec = noise_processing(config, np.random.default_rng(3).standard_normal((nwin, 3000)))
+    Nfft2 = spec.shape[1] // 2
+    fft1 = spec[:, :Nfft2]
+    assert np.sum(fft1[0] == 0) > Nfft2 // 2
+
+    sfft1 = smooth_source_spect(config, fft1)
+    assert sfft1.shape == (nwin, Nfft2)
+    assert np.all(np.isfinite(sfft1))
+    # bins zeroed by whitening stay zero, in-band bins are kept
+    assert np.all(sfft1[fft1 == 0] == 0)
+    assert np.all(sfft1[np.abs(fft1) > 0.5] != 0)
+    # the flattened input (as stored in NoiseFFT.fft) gives the same result
+    flat = smooth_source_spect(config, fft1.reshape(-1), nwin=nwin)
+    np.testing.assert_array_equal(flat.reshape(nwin, Nfft2), sfft1)
+
+
+@pytest.mark.parametrize("cc_method", [CCMethod.COHERENCY, CCMethod.DECONV])
+def test_smooth_source_spect_per_window(cc_method: CCMethod):
+    # smoothing must not mix the last bins of one window with the first bins of the next
+    config = ConfigParameters()
+    config.cc_method = cc_method
+    config.smoothspect_N = 10
+    rng = np.random.default_rng(11)
+    fft1 = rng.standard_normal((3, 200)) + 1j * rng.standard_normal((3, 200))
+    fft1[1] *= 1e3
+    sfft1 = smooth_source_spect(config, fft1)
+    for i in range(fft1.shape[0]):
+        np.testing.assert_allclose(sfft1[i], smooth_source_spect(config, fft1[i]), rtol=1e-12)
+
+
 def test_check_sample_gaps():
     start_date_st1 = UTCDateTime("2021-01-01T00:00:00.0Z")
     start_date_st2 = UTCDateTime("2021-01-01T00:00:00.5Z")
