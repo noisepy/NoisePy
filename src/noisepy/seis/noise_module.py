@@ -389,7 +389,7 @@ def _hermitian_irfft(half_spec, Nfft):
     RETURNS:
     ---------------------
     real-valued time series (fftshifted: zero lag at index Nfft//2 for even and odd
-    Nfft, i.e. lags (arange(Nfft) - Nfft//2) * dt), same leading dimension as half_spec
+    Nfft, i.e. lags arange(Nfft) - Nfft//2 in samples), same leading dimension as half_spec
     """
     is_1d = half_spec.ndim == 1
     spec = np.atleast_2d(half_spec)

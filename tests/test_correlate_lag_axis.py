@@ -1,6 +1,8 @@
 """Lag axis of noise_module.correlate().
 
-The trimmed CCF has 2 * maxlag / dt + 1 samples with zero lag at the centre index.
+The trimmed CCF has 2 * nkeep + 1 samples with zero lag at the centre index, where
+nkeep = min(floor(maxlag / dt), Nfft // 2, Nfft - 1 - Nfft // 2): the cap keeps the
+symmetric trace inside the Nfft-sample inverse-FFT output when maxlag is large.
 Until this test was added, the trim used arange(-Nfft2 + 1, Nfft2) * dt while the
 inverse FFT put zero lag at index Nfft // 2, so every CCF came out one sample late
 for even Nfft and two samples late for odd Nfft (next_fast_len often returns odd
