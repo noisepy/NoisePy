@@ -161,7 +161,8 @@ def stack_pair(
     num_segmts, npts_segmt = calc_segments(fft_params, num_chunk)
     # allocate array to store fft data/info
     cc_array = np.zeros((num_chunk * num_segmts, npts_segmt), dtype=np.float32)
-    cc_time = np.zeros(num_chunk * num_segmts, dtype=np.float32)
+    # unix timestamps need float64: float32 only resolves ~128 s at current epochs (issue #352)
+    cc_time = np.zeros(num_chunk * num_segmts, dtype=np.float64)
     cc_ngood = np.zeros(num_chunk * num_segmts, dtype=np.int16)
     cc_comp = np.chararray(num_chunk * num_segmts, itemsize=2, unicode=True)
 
