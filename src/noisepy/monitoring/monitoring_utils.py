@@ -192,7 +192,8 @@ def get_filesystem(path: str, storage_options: dict = {}) -> fsspec.AbstractFile
 
 
 def calc_segments(fft_params: ConfigParameters, num_chunk: int, MAX_MEM: int) -> Tuple[int, int]:
-    if fft_params.substack:  # things are difference when do substack
+    num_segmts = 1
+    if fft_params.substack:
         if fft_params.substack_len == fft_params.cc_len:
             num_segmts = int(np.floor((fft_params.inc_hours * 3600 - fft_params.cc_len) / fft_params.step))
         else:

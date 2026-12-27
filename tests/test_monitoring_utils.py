@@ -10,6 +10,8 @@ from noisepy.monitoring.monitoring_methods import (
     wts_dvv,
     wxs_dvv,
 )
+from noisepy.monitoring.monitoring_utils import calc_segments
+from noisepy.seis.io.datatypes import ConfigParameters
 
 data = [
     (
@@ -101,3 +103,15 @@ def test_wtdtw_dvv(d1: np.ndarray, d2: np.ndarray, param: dict, allfreq: bool, n
         dvv, err = wtdtw_dvv(d1, d2, allfreq, param, maxlag, b, direction, normalize=normalize)
     assert np.all(np.isclose(err, 0, atol=2e-1))
     assert np.all(np.isclose(dvv, 0, atol=2e0))
+
+
+@pytest.mark.parametrize("substack, windows, expected", [(False, 1, 1), (True, 1, 6), (True, 2, 2)])
+def test_calc_segments(substack, windows, expected):
+    params = ConfigParameters(substack=substack, substack_windows=windows, inc_hours=2, step=900)
+    assert calc_segments(params, 3, MAX_MEM=1) == (expected, 8001)
+
+
+def test_memory_limit_without_substack():
+    params = ConfigParameters(substack=False)
+    with pytest.raises(ValueError, match="Require"):
+        calc_segments(params, 100000, MAX_MEM=1)
