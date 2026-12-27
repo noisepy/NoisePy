@@ -35,9 +35,8 @@ Authors: Chengxin Jiang (chengxin_jiang@fas.harvard.edu)
 
 NOTE:
     0. MOST occasions you just need to change parameters followed with detailed explanations to run the script.
-    1. assuming 3 components are E-N-Z
-    2. auto-correlation is not kept in the stacking due to the fact that it has only 6 cross-component.
-    this tends to mess up the orders of matrix that stores the CCFs data
+    1. Stack the component pairs as recorded. Only a complete E-N-Z tensor
+       can be rotated into R-T-Z without additional orientation information.
 """
 
 
@@ -147,12 +146,8 @@ def stack_pair(
     else:
         locs = []
 
-    # cross component info
-    if fft_params.ncomp == 1:
-        enz_system = ["ZZ"]
-    else:
-        enz_system = ["EE", "EN", "EZ", "NE", "NN", "NZ", "ZE", "ZN", "ZZ"]
-
+    # noise_module.rotation expects exactly this row order.
+    enz_system = ["EE", "EN", "EZ", "NE", "NN", "NZ", "ZE", "ZN", "ZZ"]
     # ZZ_R component used to avoid a collision with ZZ component above
     rtz_components = ["ZR", "ZT", "ZZ_R", "RR", "RT", "RZ", "TR", "TT", "TZ"]
     num_chunk = len(timespans) * nccomp
@@ -163,7 +158,8 @@ def stack_pair(
     cc_array = np.zeros((num_chunk * num_segmts, npts_segmt), dtype=np.float32)
     cc_time = np.zeros(num_chunk * num_segmts, dtype=np.float32)
     cc_ngood = np.zeros(num_chunk * num_segmts, dtype=np.int16)
-    cc_comp = np.chararray(num_chunk * num_segmts, itemsize=2, unicode=True)
+    component_indices: Dict[str, List[int]] = {}
+    component_params: Dict[str, Dict[str, Any]] = {}
 
     # loop through all time-chuncks
     iseg = 0
@@ -186,8 +182,9 @@ def stack_pair(
         for cc in cross_correlations:
             src_chan, rec_chan = cc.src, cc.rec
             tparameters, tdata = cc.parameters, cc.data
-            tcmp1 = src_chan.get_orientation()
-            tcmp2 = rec_chan.get_orientation()
+            comp = (src_chan.get_orientation() + rec_chan.get_orientation()).upper()
+            indices = component_indices.setdefault(comp, [])
+            component_params[comp] = tparameters
 
             # read data and parameter matrix
             ttime = tparameters["time"]
@@ -197,13 +194,13 @@ def stack_pair(
                     cc_array[iseg] = tdata[ii]
                     cc_time[iseg] = ttime[ii]
                     cc_ngood[iseg] = tgood[ii]
-                    cc_comp[iseg] = tcmp1 + tcmp2
+                    indices.append(iseg)
                     iseg += 1
             else:
                 cc_array[iseg] = tdata
                 cc_time[iseg] = ttime
                 cc_ngood[iseg] = tgood
-                cc_comp[iseg] = tcmp1 + tcmp2
+                indices.append(iseg)
                 iseg += 1
 
     t_load = tlog.log("loading CCF data")
@@ -213,29 +210,28 @@ def stack_pair(
     if iseg <= 1 and fauto == 1:
         return stack_results
 
-    # matrix used for rotation
-    if fft_params.rotation:
+    # Numeric orientations (1/2) do not identify geographic north/east.
+    rotate = fft_params.rotation and fft_params.ncomp == 3 and set(component_indices) == set(enz_system)
+    if fft_params.rotation and set(component_indices).difference(enz_system):
+        logger.warning("Skipping RTZ rotation for %s-%s: non-ENZ component pairs", src_sta, rec_sta)
+    if rotate:
         bigstack = np.zeros(shape=(9, npts_segmt), dtype=np.float32)
-    if fft_params.stack_method == StackMethod.ALL:
-        bigstack1 = np.zeros(shape=(9, npts_segmt), dtype=np.float32)
-        bigstack2 = np.zeros(shape=(9, npts_segmt), dtype=np.float32)
+        if fft_params.stack_method == StackMethod.ALL:
+            bigstack1 = np.zeros(shape=(9, npts_segmt), dtype=np.float32)
+            bigstack2 = np.zeros(shape=(9, npts_segmt), dtype=np.float32)
 
     def append_stacks(comp: str, tparameters: Dict[str, Any], stack_data: List[Tuple[Any, np.ndarray]]):
         for method, data in stack_data:
             name = f"Allstack_{method.value}" if isinstance(method, StackMethod) else str(method)
-            stack_results.append(Stack(comp, name, tparameters, data))
+            stack_results.append(Stack(comp, name, dict(tparameters, comp=comp), data))
 
-    # loop through cross-component for stacking
-    iflag = 1
-    for icomp in range(nccomp):
-        comp = enz_system[icomp]
-        indx = np.where(cc_comp.lower() == comp.lower())[0]
-        logger.debug(f"index to find the comp: {indx}")
-
-        # jump if there are not enough data
+    components = enz_system if rotate else sorted(component_indices)
+    for icomp, comp in enumerate(components):
+        indx = component_indices[comp]
         if len(indx) < 2:
-            iflag = 0
+            rotate = False
             continue
+        tparameters = component_params[comp].copy()
 
         # output stacked data
         (
@@ -249,24 +245,25 @@ def stack_pair(
         ) = noise_module.stacking(cc_array[indx], cc_time[indx], cc_ngood[indx], fft_params)
         logger.debug(f"after stacking nstacks: {nstacks}")
         if not len(allstacks1):
+            rotate = False
             continue
-        if fft_params.rotation:
+        if rotate:
             bigstack[icomp] = allstacks1
             if fft_params.stack_method == StackMethod.ALL:
                 bigstack1[icomp] = allstacks2
                 bigstack2[icomp] = allstacks3
 
-            tparameters["time"] = stamps_final[0]
-            tparameters["ngood"] = nstacks
-            if fft_params.stack_method != StackMethod.ALL:
-                to_write = [(fft_params.stack_method, allstacks1)]
-            else:
-                to_write = [
-                    (StackMethod.LINEAR, allstacks1),
-                    (StackMethod.PWS, allstacks2),
-                    (StackMethod.ROBUST, allstacks3),
-                ]
-            append_stacks(comp, tparameters, to_write)
+        tparameters["time"] = stamps_final[0]
+        tparameters["ngood"] = nstacks
+        if fft_params.stack_method != StackMethod.ALL:
+            to_write = [(fft_params.stack_method, allstacks1)]
+        else:
+            to_write = [
+                (StackMethod.LINEAR, allstacks1),
+                (StackMethod.PWS, allstacks2),
+                (StackMethod.ROBUST, allstacks3),
+            ]
+        append_stacks(comp, tparameters, to_write)
 
         # keep a track of all sub-stacked data from S1
         if fft_params.keep_substack:
@@ -277,7 +274,7 @@ def stack_pair(
                 append_stacks(comp, tparameters, [(stack_name, cc_final[ii])])
 
     # do rotation if needed
-    if fft_params.rotation and iflag:
+    if rotate:
         if np.all(bigstack == 0):
             return stack_results
         tparameters["station_source"] = src_sta.name

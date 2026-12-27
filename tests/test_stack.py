@@ -134,3 +134,88 @@ def test_rotation(bigstack: np.ndarray, locs: dict):
         assert len(rotated) == 0
     else:
         assert rotated.shape == bigstack.shape
+
+
+@pytest.mark.parametrize(
+    "source, receiver, rotate",
+    [
+        ("12Z", "12Z", False),
+        ("12Z", "12Z", True),
+        ("ENZ", "12Z", True),
+        ("ENZ", "ENZ", False),
+        ("ENZ", "ENZ", True),
+        ("1", "1", False),
+    ],
+)
+def test_stack_recorded_components(source, receiver, rotate):
+    ts = date_range(1, 1, 2)
+    config = ConfigParameters(
+        start_date=ts.start_datetime,
+        end_date=ts.end_datetime,
+        ncomp=len(source),
+        substack=False,
+        rotation=rotate,
+        keep_substack=False,
+        stack_method=StackMethod.LINEAR,
+        maxlag=1,
+    )
+    src, rec = Station("XX", "A"), Station("XX", "B")
+    # Reverse the input order so that rotation must use ENZ order, not store order.
+    pairs = [s + r for s in source for r in receiver]
+    values = {pair: i + 1 for i, pair in enumerate(pairs)}
+    store = MagicMock()
+    store.read.side_effect = [
+        [
+            CrossCorrelation(
+                ChannelType("BH" + pair[0]),
+                ChannelType("BH" + pair[1]),
+                {"comp": pair, "time": 1609459200.0 + i * 3600, "ngood": 1, "azi": 90.0, "baz": 270.0},
+                np.full(41, values[pair] + 2 * i, dtype=np.float32),
+            )
+            for pair in reversed(pairs)
+        ]
+        for i in range(2)
+    ]
+    stacks = stack_pair(src, rec, [ts, ts], store, config)
+    by_comp = {s.component: s for s in stacks}
+    expected = set(pairs)
+    if rotate and source == receiver == "ENZ":
+        expected.update(["ZR", "ZT", "ZZ_R", "RR", "RT", "RZ", "TR", "TT", "TZ"])
+        np.testing.assert_allclose(by_comp["ZZ_R"].data, by_comp["ZZ"].data)
+        np.testing.assert_allclose(by_comp["RR"].data, by_comp["EE"].data, atol=1e-6)
+    assert set(by_comp) == expected
+    assert len(stacks) == len(expected)
+    for comp in pairs:
+        assert by_comp[comp].parameters["comp"] == comp
+        assert by_comp[comp].parameters["ngood"] == 2
+        np.testing.assert_allclose(by_comp[comp].data, values[comp] + 1)
+
+
+def test_numbered_substacks_are_preserved():
+    ts = date_range(1, 1, 2)
+    config = ConfigParameters(
+        start_date=ts.start_datetime,
+        end_date=ts.end_datetime,
+        substack=True,
+        rotation=False,
+        keep_substack=True,
+        stack_method=StackMethod.ALL,
+        maxlag=1,
+    )
+    channels = [ChannelType("BH" + code) for code in "12Z"]
+    # Use exactly representable timestamps to test substack retention independently of time precision.
+    params = {"time": [1609459200.0, 1609488000.0], "ngood": [2, 3]}
+    data = np.stack([np.arange(41), np.arange(41) + 1]).astype(np.float32)
+    store = MagicMock()
+    store.read.return_value = [CrossCorrelation(s, r, params, data) for s in channels for r in channels]
+
+    stacks = stack_pair(Station("XX", "A"), Station("XX", "B"), [ts], store, config)
+    assert len(stacks) == 9 * 5
+    subset = {s.name: s for s in stacks if s.component == "12"}
+    assert len(subset) == 5
+    linear = subset[f"Allstack_{StackMethod.LINEAR.value}"]
+    np.testing.assert_allclose(linear.data, data.mean(axis=0))
+    assert linear.parameters["ngood"] == 5
+    for index, stamp in enumerate(params["time"]):
+        np.testing.assert_array_equal(subset[f"T{int(stamp)}"].data, data[index])
+    assert store.read.return_value[-1].parameters == params
